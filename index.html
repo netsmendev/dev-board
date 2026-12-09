@@ -801,10 +801,10 @@
   }
 
   function renderLegend() {
-    var t = (S.stats && S.stats.totals) || {};
+    var t = (S.stats && S.stats.totals) || null;
     statsLegendEl.innerHTML = SERIES.map(function (s) {
       return '<span class="lg"><i class="dot" style="background:' + s.color + '"></i>'
-        + s.label + ' <b>' + (t[s.k] || 0) + '</b></span>';
+        + s.label + ' <b>' + (t ? (t[s.k] || 0) : '–') + '</b></span>';
     }).join('');
   }
 
@@ -1523,6 +1523,8 @@
     }
 
     if (tick % 4 === 0) loadChat({}).catch(function () {});
+
+    if (!S.stats) loadStats().catch(function () {});
 
     if (tick % 12 === 0) {
       var a = document.activeElement;
