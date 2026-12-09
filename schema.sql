@@ -1,0 +1,500 @@
+-- =====================================================================
+--  개발 현황판 (dev-board) — Supabase 스키마  v2
+--  다백(클로드) 요청서 《다백_요청_개발현황대시보드_연동.txt》 구조 반영
+--  · dev_items  (한 줄 = 작업 하나)  + releases (게시 기록)
+--  · anon 키로는 표를 직접 읽고 쓸 수 없다(권한 회수 + RLS).
+--    오직 비밀번호를 검증하는 SECURITY DEFINER 함수로만 접근한다.
+--  적용: Supabase 대시보드 → SQL Editor → 전체 붙여넣기 → Run
+--  재실행 안전(if not exists / create or replace / on conflict).
+-- =====================================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------------
+-- 1. 표
+-- ---------------------------------------------------------------------
+create table if not exists public.dev_items (
+  id             text primary key,                          -- 예: arca:RCN2, jachigi:JS11
+  project        text        not null default '',           -- arca / jachigi / app / mobile-rpg ...
+  feature        text        not null default '',           -- 카운터, 몹 강화, 골목, 행인 ...
+  title          text        not null default '',           -- 한 줄 한국어
+  status         text        not null default '기획',        -- 기획/승인대기/진행중/검사/테스트게시/라이브게시/보류 (+기존자료용 '완료')
+  progress       integer     not null default 0,            -- 0~100
+  version        text        not null default '',           -- arca v101
+  commit         text        not null default '',           -- 짧은 sha
+  needs_owner    boolean     not null default false,        -- 시헌 님 답/확인 필요
+  owner_question text        not null default '',           -- 확인이 필요하면 질문 한 줄
+  note           text        not null default '',           -- (피둥이 추가) 사람이 읽는 메모. 다백은 안 써도 됨
+  updated_at     timestamptz not null default now(),
+  constraint dev_items_progress_chk check (progress >= 0 and progress <= 100),
+  constraint dev_items_status_chk check (status in
+    ('기획','승인대기','진행중','검사','테스트게시','라이브게시','보류','완료')),
+  constraint dev_items_title_len check (char_length(title) <= 300)
+);
+
+create index if not exists dev_items_project_idx on public.dev_items (project, updated_at desc);
+create index if not exists dev_items_owner_idx   on public.dev_items (needs_owner) where needs_owner;
+
+create table if not exists public.releases (
+  id           bigserial primary key,
+  project      text        not null default '',
+  version      text        not null default '',
+  commit       text        not null default '',
+  summary      text        not null default '',
+  published_at timestamptz not null default now()
+);
+
+create index if not exists releases_project_idx on public.releases (project, published_at desc);
+
+-- 비밀번호 설정(해시) 보관
+create table if not exists public.dev_board_config (
+  key        text primary key,
+  value      text not null,
+  updated_at timestamptz not null default now()
+);
+
+-- 비밀번호를 틀린 횟수(무차별 대입 제한)
+create table if not exists public.dev_board_failures (
+  id bigserial primary key,
+  ip text not null default '',
+  at timestamptz not null default now()
+);
+create index if not exists dev_board_failures_ip_at_idx on public.dev_board_failures (ip, at);
+
+-- ---------------------------------------------------------------------
+-- 2. 외부 차단 — anon/authenticated 는 표를 직접 만질 수 없다
+-- ---------------------------------------------------------------------
+alter table public.dev_items            enable row level security;
+alter table public.releases             enable row level security;
+alter table public.dev_board_config     enable row level security;
+alter table public.dev_board_failures   enable row level security;
+
+revoke all on public.dev_items          from anon, authenticated;
+revoke all on public.releases           from anon, authenticated;
+revoke all on public.dev_board_config   from anon, authenticated;
+revoke all on public.dev_board_failures from anon, authenticated;
+revoke all on sequence public.releases_id_seq            from anon, authenticated;
+revoke all on sequence public.dev_board_failures_id_seq  from anon, authenticated;
+
+revoke all on public.dev_items          from public;
+revoke all on public.releases           from public;
+revoke all on public.dev_board_config   from public;
+revoke all on public.dev_board_failures from public;
+
+-- ---------------------------------------------------------------------
+-- 3. 내부 함수 (RPC 안에서만 호출)
+-- ---------------------------------------------------------------------
+create or replace function public.dev_board_client_ip()
+returns text
+language sql
+stable
+as $$
+  select coalesce(
+    nullif(btrim(split_part(
+      coalesce(current_setting('request.headers', true)::jsonb ->> 'x-forwarded-for', ''),
+      ',', 1)), ''),
+    'unknown');
+$$;
+
+create or replace function public.dev_board_wait_seconds()
+returns integer
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  n int;
+  oldest timestamptz;
+begin
+  select count(*), min(at) into n, oldest
+    from public.dev_board_failures
+   where ip = public.dev_board_client_ip()
+     and at > now() - interval '15 minutes';
+  if coalesce(n, 0) >= 8 then
+    return greatest(1, 900 - extract(epoch from (now() - oldest))::int);
+  end if;
+  return 0;
+end;
+$$;
+
+create or replace function public.dev_board_auth(pass text)
+returns text
+language plpgsql
+security definer
+set search_path = public, extensions, pg_temp
+as $$
+declare
+  h text;
+  v_ip text;
+  wait_s int;
+begin
+  wait_s := public.dev_board_wait_seconds();
+  if wait_s > 0 then
+    return 'too_many';
+  end if;
+
+  select value into h from public.dev_board_config where key = 'pass_hash';
+  if h is null then
+    return 'not_ready';
+  end if;
+  if pass is null or pass = '' then
+    return 'bad_pass';
+  end if;
+  if crypt(pass, h) = h then
+    v_ip := public.dev_board_client_ip();
+    delete from public.dev_board_failures f where f.ip = v_ip;
+    return null;
+  end if;
+
+  insert into public.dev_board_failures (ip) values (public.dev_board_client_ip());
+  return 'bad_pass';
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 4. RPC — 읽기 (웹 UI / 다백 공용)
+-- ---------------------------------------------------------------------
+create or replace function public.dev_board_get(pass text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  items jsonb;
+  rels jsonb;
+begin
+  err := public.dev_board_auth(pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', d.id, 'project', d.project, 'feature', d.feature, 'title', d.title,
+           'status', d.status, 'progress', d.progress, 'version', d.version,
+           'commit', d."commit", 'needs_owner', d.needs_owner,
+           'owner_question', d.owner_question, 'note', d.note,
+           'updated_at', d.updated_at)
+           order by d.updated_at desc, d.id), '[]'::jsonb)
+    into items
+    from public.dev_items d;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', r.id, 'project', r.project, 'version', r.version,
+           'commit', r."commit", 'summary', r.summary, 'published_at', r.published_at)
+           order by r.published_at desc, r.id desc), '[]'::jsonb)
+    into rels
+    from (select * from public.releases order by published_at desc limit 40) r;
+
+  return jsonb_build_object(
+    'ok', true,
+    'items', items,
+    'releases', rels,
+    'server_time', now());
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 5. RPC — 한 건 upsert (웹 UI)
+--    item 예시: {"id":"arca:RCN2","status":"진행중","progress":60}
+-- ---------------------------------------------------------------------
+create or replace function public.dev_board_upsert(pass text, item jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  v_id text;
+  rec public.dev_items;
+  v_progress int;
+begin
+  err := public.dev_board_auth(pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+
+  v_id := nullif(btrim(coalesce(item ->> 'id', '')), '');
+  if v_id is null then
+    v_id := coalesce(nullif(btrim(item ->> 'project'), ''), 'etc') || ':'
+            || to_char(clock_timestamp(), 'YYMMDDHH24MISS');
+  end if;
+
+  select * into rec from public.dev_items where id = v_id;
+
+  v_progress := coalesce(
+    case when (item ->> 'progress') ~ '^[0-9]+$' then least(100, (item ->> 'progress')::int) end,
+    rec.progress, 0);
+
+  insert into public.dev_items as d
+    (id, project, feature, title, status, progress, version, commit,
+     needs_owner, owner_question, note, updated_at)
+  values (
+    v_id,
+    coalesce(nullif(btrim(item ->> 'project'), ''), rec.project, 'etc'),
+    coalesce(item ->> 'feature', rec.feature, ''),
+    coalesce(nullif(item ->> 'title', ''), rec.title, ''),
+    coalesce(nullif(btrim(item ->> 'status'), ''), rec.status, '기획'),
+    v_progress,
+    coalesce(item ->> 'version', rec.version, ''),
+    coalesce(item ->> 'commit', rec."commit", ''),
+    coalesce((item ->> 'needs_owner')::boolean, rec.needs_owner, false),
+    coalesce(item ->> 'owner_question', rec.owner_question, ''),
+    coalesce(item ->> 'note', rec.note, ''),
+    now())
+  on conflict (id) do update set
+    project        = excluded.project,
+    feature        = excluded.feature,
+    title          = excluded.title,
+    status         = excluded.status,
+    progress       = excluded.progress,
+    version        = excluded.version,
+    commit         = excluded."commit",
+    needs_owner    = excluded.needs_owner,
+    owner_question = excluded.owner_question,
+    note           = excluded.note,
+    updated_at     = now()
+  returning * into rec;
+
+  return jsonb_build_object('ok', true, 'item', jsonb_build_object(
+    'id', rec.id, 'project', rec.project, 'feature', rec.feature, 'title', rec.title,
+    'status', rec.status, 'progress', rec.progress, 'version', rec.version,
+    'commit', rec."commit", 'needs_owner', rec.needs_owner,
+    'owner_question', rec.owner_question, 'note', rec.note, 'updated_at', rec.updated_at));
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 6. RPC — 여러 건 한 번에 upsert (다백이 청크 끝날 때마다 밀어넣기용)
+--    body: {"pass":"...","items":[{...},{...}]}
+-- ---------------------------------------------------------------------
+create or replace function public.dev_board_bulk(pass text, items jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  it jsonb;
+  v_id text;
+  rec public.dev_items;
+  ids text[] := '{}';
+  v_progress int;
+  n int := 0;
+begin
+  err := public.dev_board_auth(pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+  if items is null or jsonb_typeof(items) <> 'array' then
+    return jsonb_build_object('ok', false, 'error', 'bad_items');
+  end if;
+
+  for it in select * from jsonb_array_elements(items) loop
+    v_id := nullif(btrim(coalesce(it ->> 'id', '')), '');
+    continue when v_id is null;
+
+    select * into rec from public.dev_items where id = v_id;
+
+    v_progress := coalesce(
+      case when (it ->> 'progress') ~ '^[0-9]+$' then least(100, (it ->> 'progress')::int) end,
+      rec.progress, 0);
+
+    insert into public.dev_items as d
+      (id, project, feature, title, status, progress, version, commit,
+       needs_owner, owner_question, note, updated_at)
+    values (
+      v_id,
+      coalesce(nullif(btrim(it ->> 'project'), ''), rec.project, 'etc'),
+      coalesce(it ->> 'feature', rec.feature, ''),
+      coalesce(nullif(it ->> 'title', ''), rec.title, ''),
+      coalesce(nullif(btrim(it ->> 'status'), ''), rec.status, '기획'),
+      v_progress,
+      coalesce(it ->> 'version', rec.version, ''),
+      coalesce(it ->> 'commit', rec."commit", ''),
+      coalesce((it ->> 'needs_owner')::boolean, rec.needs_owner, false),
+      coalesce(it ->> 'owner_question', rec.owner_question, ''),
+      coalesce(it ->> 'note', rec.note, ''),
+      now())
+    on conflict (id) do update set
+      project        = excluded.project,
+      feature        = excluded.feature,
+      title          = excluded.title,
+      status         = excluded.status,
+      progress       = excluded.progress,
+      version        = excluded.version,
+      commit         = excluded."commit",
+      needs_owner    = excluded.needs_owner,
+      owner_question = excluded.owner_question,
+      note           = excluded.note,
+      updated_at     = now();
+
+    ids := ids || v_id;
+    n := n + 1;
+  end loop;
+
+  return jsonb_build_object('ok', true, 'count', n, 'ids', to_jsonb(ids));
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 7. RPC — 삭제
+-- ---------------------------------------------------------------------
+create or replace function public.dev_board_delete(pass text, item_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  n int;
+begin
+  err := public.dev_board_auth(pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+  delete from public.dev_items where id = item_id;
+  get diagnostics n = row_count;
+  return jsonb_build_object('ok', true, 'deleted', n);
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 8. RPC — 게시 기록 추가
+--    body: {"pass":"...","release":{"project":"arca","version":"arca v101","commit":"abc1234","summary":"..."}}
+-- ---------------------------------------------------------------------
+create or replace function public.dev_board_release(pass text, release jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  rec public.releases;
+begin
+  err := public.dev_board_auth(pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+
+  insert into public.releases (project, version, commit, summary, published_at)
+  values (
+    coalesce(btrim(release ->> 'project'), ''),
+    coalesce(release ->> 'version', ''),
+    coalesce(release ->> 'commit', ''),
+    coalesce(release ->> 'summary', ''),
+    coalesce((release ->> 'published_at')::timestamptz, now()))
+  returning * into rec;
+
+  return jsonb_build_object('ok', true, 'release', jsonb_build_object(
+    'id', rec.id, 'project', rec.project, 'version', rec.version,
+    'commit', rec."commit", 'summary', rec.summary, 'published_at', rec.published_at));
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 9. RPC — 비밀번호 변경
+-- ---------------------------------------------------------------------
+create or replace function public.dev_board_set_pass(pass text, new_pass text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions, pg_temp
+as $$
+declare
+  err text;
+begin
+  err := public.dev_board_auth(pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+  if new_pass is null or char_length(new_pass) < 6 then
+    return jsonb_build_object('ok', false, 'error', 'short_pass');
+  end if;
+
+  insert into public.dev_board_config (key, value, updated_at)
+  values ('pass_hash', crypt(new_pass, gen_salt('bf', 11)), now())
+  on conflict (key) do update set value = excluded.value, updated_at = now();
+
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 10. 실행 권한 — RPC 6개만 anon 에게
+-- ---------------------------------------------------------------------
+revoke all on function public.dev_board_client_ip()      from public, anon, authenticated;
+revoke all on function public.dev_board_wait_seconds()   from public, anon, authenticated;
+revoke all on function public.dev_board_auth(text)       from public, anon, authenticated;
+
+grant execute on function public.dev_board_get(text)            to anon, authenticated;
+grant execute on function public.dev_board_upsert(text, jsonb) to anon, authenticated;
+grant execute on function public.dev_board_bulk(text, jsonb)    to anon, authenticated;
+grant execute on function public.dev_board_delete(text, text)   to anon, authenticated;
+grant execute on function public.dev_board_release(text, jsonb) to anon, authenticated;
+grant execute on function public.dev_board_set_pass(text, text) to anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- 11. 비밀번호 설정 ★'CHANGE-ME-비밀번호' 자리에 실제 비밀번호를 넣고 Run★
+-- ---------------------------------------------------------------------
+insert into public.dev_board_config (key, value, updated_at)
+values ('pass_hash', crypt('CHANGE-ME-비밀번호', gen_salt('bf', 11)), now())
+on conflict (key) do update set value = excluded.value, updated_at = now();
+
+-- ---------------------------------------------------------------------
+-- 12. 기존 미니앱 '개발 현황판' 36건 이관
+--     castle→arca / apps→app / rpg→mobile-rpg
+--     todo→기획, doing→진행중, done→완료(progress 100)
+-- ---------------------------------------------------------------------
+insert into public.dev_items
+  (id, project, feature, title, status, progress, version, commit,
+   needs_owner, owner_question, note, updated_at)
+values
+  ('arca:c1', 'arca', '', '화룡 v4 — 규격(높이 27.28) 넘겨 날개 더 키울지', '기획', 0, '', '', true, '', 'v4 13,824삼각·39/39 PASS. 요청서 상한을 넘어서 확정만 남았어요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c2', 'arca', '', '게임페이지 30초 트레일러·한/영 썸네일 업로드', '기획', 0, '', '', true, '', '다백이 완성해 뒀어요. 로블록스 대시보드에 직접 올리면 돼요 (영상 월 3회 무료).', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c3', 'arca', '', '16세 제한 → 전체 이용가 해제', '기획', 0, '', '', true, '', '100명 플레이를 채우면 풀리는 조건이에요. 지금 모객이 그 열쇠.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c4', 'arca', '', '로블독 등록 · @netsmendev 연동 · 태그 5개', '완료', 100, '', '', false, '', 'roblodoc.com 등록, 한국어 소개문 교체, 태그(1인개발·모바일OK·디펜스·키우기·RPG) 완료.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c5', 'arca', '', '네이버 로블록스 카페 홍보 글', '기획', 0, '', '', true, '', '전설 등급만 글쓰기가 돼서 막혔어요. 등급을 올리거나 다른 채널을 먼저 씁니다.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c6', 'arca', '', 'GM2·GM3 마무리 — 4번 투석기 재촬영·자막 폰트', '진행중', 50, '', '', false, '', '4번 ''투석기로 날아가기'' 재촬영과 ''예능 자막'' 폰트 평 반영 몫.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c7', 'arca', '', '파밍 검토 a~g · PvP 성 피해 허용 여부', '기획', 0, '', '', false, '', 'REV.A~D·특색 17종 반영 뒤 검토 요청 상태예요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c8', 'arca', '', '보물마차 52번 v1·v2 인게임 적용', '기획', 0, '', '', false, '', 'v1 일반 / v2 고급·로열 병행으로 확정(11-27). 적용만 남았어요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c9', 'arca', '', '특색 아이템 17종 구현', '기획', 0, '', '', false, '', '배치 A(짱아)는 11-29 합격. B(피비서)·D(디제이피) 제작 뒤 구현.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c10', 'arca', '', '숲 야생동물 3종 확인', '기획', 0, '', '', false, '', '사슴 2,360 · 토끼 1,580 · 멧돼지 1,756삼각 전달 완료(11-29).', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c11', 'arca', '', '화룡 디테일 v4 모델링', '완료', 100, '', '', false, '', '5인 비교 1위 → v4 13,824삼각·날개 표면 +19%.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c12', 'arca', '', '성부품 아이콘 37종 시트', '완료', 100, '', '', false, '', '마력포탑·콩이족 집까지 추가하고 매니페스트·체크섬 등재.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c13', 'arca', '', 'CastlePlant 22종 v2', '완료', 100, '', '', false, '', '13B 잎 누락 수정해 arca-art에 푸시 완료.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c14', 'arca', '', '거점 서브퀘스트 31개 · 소품 설계서', '완료', 100, '', '', false, '', '841줄 세부기획서, 신규 7종(13 FBX·4,148삼각) 설계까지.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c15', 'arca', '', '커뮤니티 홍보 · 테스터 모집', '진행중', 50, '', '', false, '', '디시·r/AdvertiseYourRBLXgame·r/roblox 주간 스레드·로블독 완료. 레딧 2곳은 스팸 필터.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c16', 'arca', '', '피둥이 NPC 3D — 도끼 분리·결함 보정', '진행중', 50, '', '', false, '', '목 이음새·왼손 스파이크·팔꿈치 소매 찢김 보정 중, 도끼 AXE_01 분리.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c17', 'arca', '', '짱아 새 무기 4종 WeaponP5', '완료', 100, '', '', false, '', '12-01 밤 전부 FIT PASS로 납품.', timestamptz '2026-12-02 00:00:00+09'),
+  ('arca:c18', 'arca', '', '씨앗 26종 모델링 3차', '완료', 100, '', '', false, '', '꽃 군락·성 감싸는 덩굴 반영해 3차 통과.', timestamptz '2026-12-02 00:00:00+09'),
+  ('jachigi:j1', 'jachigi', '', 'P1 캐릭터 리그 전 결정 3가지', '기획', 0, '', '', true, '', '여아 리그 스케일 · 크로스백 파츠 분리 여부 · 표 24-2와 라인업 이름 통합.', timestamptz '2026-12-02 00:00:00+09'),
+  ('jachigi:j2', 'jachigi', '', 'BGM 10곡 음원 받아 마스터링', '기획', 0, '', '', true, '', '기본 5곡·B버전 5곡 프롬프트는 전달됨. 음원 파일만 오면 정리해요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('jachigi:j3', 'jachigi', '', '개발 착수 승인 (성 체인 종료가 조건)', '기획', 0, '', '', true, '', '성 체인 종료 + 시헌 님 승인이면 바로 개발 들어갑니다.', timestamptz '2026-12-02 00:00:00+09'),
+  ('jachigi:j4', 'jachigi', '', '다백 인게임 적용 — P0/P1 에셋·UI', '기획', 0, '', '', false, '', '어미대·아들대 스케일, 흙 홈, UI 17종 적용 회신 대기.', timestamptz '2026-12-02 00:00:00+09'),
+  ('jachigi:j5', 'jachigi', '', '도발 모션 제작', '기획', 0, '', '', false, '', '소품·채집도구 6종 다음 순서로 잡혀 있어요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('jachigi:j6', 'jachigi', '', '소품·채집도구 6종', '완료', 100, '', '', false, '', '108/108 PASS로 납품 완료(11-27).', timestamptz '2026-12-02 00:00:00+09'),
+  ('jachigi:j7', 'jachigi', '', '§9 연출 준비물', '완료', 100, '', '', false, '', '12-01 밤 전원 합격해서 마무리됐어요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('app:a1', 'app', '', '마음학습 Supabase 복구 여부 결정', '기획', 0, '', '', true, '', 'netsmenstudy 프로젝트가 7일 비활성으로 일시정지(11-28). 90일 안에 복구 가능.', timestamptz '2026-12-02 00:00:00+09'),
+  ('app:a2', 'app', '', '생존지침 국민신문고 민원 결과 확인', '기획', 0, '', '', true, '', '접수번호 1AA-2611-0856817. 결과조회에 카카오 인증이 필요해요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('app:a3', 'app', '', '《세이프패턴》 기획서 검토 · 다백 개발 지시', '기획', 0, '', '', true, '', 'v1.0 작성 완료(11-24). 구글 플레이 정식 출시 목표.', timestamptz '2026-12-02 00:00:00+09'),
+  ('app:a4', 'app', '', '마음학습 tutor-chat Edge Function 배포', '기획', 0, '', '', false, '', 'SQL 2건은 적용 완료. 함수 배포·앱 실연결이 남았어요.', timestamptz '2026-12-02 00:00:00+09'),
+  ('app:a5', 'app', '', '생존지침 APK 빌드 · 정전 번호 순서', '기획', 0, '', '', false, '', 'v0.6.1 패치 경로 전달됨. 정전 화면 123/119 우선순위 확인 대기.', timestamptz '2026-12-02 00:00:00+09'),
+  ('app:a6', 'app', '', '마음학습 26강 개편', '완료', 100, '', '', false, '', 'tsc 0 · 26강 · vitest 144테스트 통과.', timestamptz '2026-12-02 00:00:00+09'),
+  ('app:a7', 'app', '', '생존지침 v0.6.1 — 18종·상황우선 UI', '완료', 100, '', '', false, '', 'tsc 0 · vitest 223테스트 통과.', timestamptz '2026-12-02 00:00:00+09'),
+  ('mobile-rpg:r1', 'mobile-rpg', '', '[7-D] 첫 7일 재부화 방식', '기획', 0, '', '', true, '', '기획서 v3의 미결 항목 — 첫 일주일 알 부화 흐름을 정합니다.', timestamptz '2026-12-02 00:00:00+09'),
+  ('mobile-rpg:r2', 'mobile-rpg', '', '[7-K] 1단계 5종 우선 출시', '기획', 0, '', '', true, '', '꼬마동물 TOP 10 중 5종 먼저 내고 1.5단계에서 10종으로.', timestamptz '2026-12-02 00:00:00+09'),
+  ('mobile-rpg:r3', 'mobile-rpg', '', '[12-A] 모델링·리깅 외주 범위', '기획', 0, '', '', true, '', '공통 2등신 베이스 직접 + 동물별 파츠 외주 범위를 정합니다.', timestamptz '2026-12-02 00:00:00+09'),
+  ('mobile-rpg:r4', 'mobile-rpg', '', '기획서 v3 — 꼬마동물 TOP 10', '완료', 100, '', '', false, '', '207,182B. 공통 2등신 베이스·AI 챗봇 해금 구조 반영.', timestamptz '2026-12-02 00:00:00+09')
+on conflict (id) do nothing;
+
+-- ---------------------------------------------------------------------
+-- 13. 확인용(선택)
+-- ---------------------------------------------------------------------
+-- select project, status, count(*) from public.dev_items group by 1,2 order by 1,2;
+-- select count(*) from public.releases;
