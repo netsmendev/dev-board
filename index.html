@@ -258,8 +258,48 @@
   .relrow .s{color:var(--text-soft);font-size:11.5px;}
   .relrow .v{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:var(--text-dim);}
 
-  /* ── 보기 탭 (현황판 / 대화방) ── */
-  .viewtabs{display:flex;gap:8px;margin:0 2px 12px;}
+  /* ── 일별 활동 그래프 ── */
+  .statbtn{text-align:left;font:inherit;cursor:pointer;}
+  .statbtn:hover{border-color:var(--accent);}
+  .dim{font-weight:500;color:var(--text-dim);font-size:11px;letter-spacing:0;}
+  .legendrow{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--text-soft);margin:0 0 8px;}
+  .legendrow .lg{display:inline-flex;align-items:center;gap:5px;}
+  .legendrow .dot{width:9px;height:9px;border-radius:3px;display:inline-block;}
+  .legendrow .lg b{font-weight:700;color:var(--text);font-variant-numeric:tabular-nums;}
+  .chartwrap{position:relative;}
+  .chartwrap svg{display:block;width:100%;height:auto;touch-action:pan-y;}
+  .ctip{position:absolute;pointer-events:none;transform:translate(-50%,-108%);background:var(--text);color:var(--bg);
+    font-size:11px;padding:6px 9px;border-radius:8px;white-space:nowrap;opacity:0;transition:opacity .12s ease;
+    z-index:5;line-height:1.55;box-shadow:var(--shadow);}
+  .ctip.show{opacity:1;}
+  .ctip b{font-weight:700;}
+  .ctip .row{display:flex;gap:6px;align-items:center;}
+  .ctip .dot{width:7px;height:7px;border-radius:2px;display:inline-block;}
+
+  /* ── 완료·기록 ── */
+  .reclist{display:grid;gap:14px;margin-top:2px;}
+  .rechead{margin:2px 2px 6px;font-size:12px;font-weight:700;color:var(--text-soft);
+    display:flex;gap:6px;align-items:center;}
+  .rechead .n{color:var(--text-dim);font-weight:600;font-size:11px;font-variant-numeric:tabular-nums;}
+  .recrows{display:grid;gap:6px;}
+  .recrow{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line-soft);border-radius:12px;
+    background:var(--card);padding:9px 11px;box-shadow:var(--shadow-soft);}
+  .recrow .rd{font-size:11px;color:var(--text-dim);font-variant-numeric:tabular-nums;padding-top:2px;min-width:36px;}
+  .recrow .rmain{flex:1;min-width:0;}
+  .recrow .rt{font-size:13px;font-weight:650;letter-spacing:-.02em;line-height:1.4;color:var(--text-soft);
+    display:flex;gap:5px;align-items:center;flex-wrap:wrap;}
+  .recrow .rm{font-size:10.5px;color:var(--text-dim);margin-top:3px;display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+  .recrow .rn{font-size:11px;color:var(--text-dim);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .recrow .racts{display:flex;gap:4px;flex:0 0 auto;}
+  .recrow .racts .btn{font-size:10.5px;padding:5px 8px;}
+  .recrow.open{border-color:var(--warn-line);}
+
+  /* ── 보기 탭 (현황판 / 완료·기록 / 대화방) ── */
+  .viewtabs{display:flex;gap:8px;margin:0 2px 12px;overflow-x:auto;scrollbar-width:none;}
+  .viewtabs::-webkit-scrollbar{display:none;}
+  .vcount{font-size:10.5px;font-weight:800;background:var(--bg-soft);color:var(--text-soft);border-radius:999px;
+    padding:1px 6px;min-width:16px;text-align:center;line-height:1.5;font-variant-numeric:tabular-nums;}
+  .vtab[aria-selected="true"] .vcount{background:var(--bg);color:var(--text);}
   .vtab{font:inherit;font-size:14px;font-weight:700;letter-spacing:-.02em;padding:10px 16px;border-radius:999px;
     border:1px solid var(--line);background:var(--card);color:var(--text-soft);cursor:pointer;
     display:inline-flex;align-items:center;gap:6px;box-shadow:var(--shadow-soft);}
@@ -333,6 +373,7 @@
 <div class="wrap" id="appView" hidden>
   <nav class="viewtabs" id="viewTabs" aria-label="보기 선택">
     <button class="vtab" type="button" data-view="board" aria-selected="true">🛠️ 현황판</button>
+    <button class="vtab" type="button" data-view="records" aria-selected="false">📦 완료·기록<span class="vcount" id="recBadge">0</span></button>
     <button class="vtab" type="button" data-view="chat" aria-selected="false">💬 대화방<span class="vbadge" id="chatBadge" hidden>0</span></button>
   </nav>
 
@@ -350,23 +391,39 @@
     <p class="sub">다백이 작업 끝날 때마다 올리고, 시헌 님이 확인하는 판 <span class="syncing" id="syncNote"></span></p>
     <div class="stats">
       <div class="stat">
-        <span class="k">라이브/완료</span>
-        <strong id="sDone">–</strong>
-        <span class="v" id="sDonePct">평균 진행률</span>
+        <span class="k">🛠️ 진행 중</span>
+        <strong id="sActive">–</strong>
+        <span class="v" id="sActivePct">기획·진행·검사·테스트</span>
       </div>
       <div class="stat hot">
         <span class="k">⚡ 시헌 님 확인</span>
         <strong id="sDecide">–</strong>
         <span class="v">답이 필요한 건</span>
       </div>
-      <div class="stat">
-        <span class="k">작업 중</span>
-        <strong id="sDoing">–</strong>
-        <span class="v">진행·검사·테스트</span>
+      <button class="stat statbtn" type="button" id="sRecBtn" title="완료·기록 탭 열기">
+        <span class="k">📦 완료·기록</span>
+        <strong id="sRecord">–</strong>
+        <span class="v">보관 중 · 눌러서 보기 →</span>
+      </button>
+    </div>
+  </header>
+
+  <section class="panel statspanel" id="statsPanel">
+    <div class="panel-head">
+      <h2>📊 일별 활동 <span class="dim" id="statsRange">최근 14일</span></h2>
+      <div class="tools">
+        <button class="btn ghost" type="button" id="statsToggle" title="접기/펼치기">접기</button>
       </div>
     </div>
-    <div class="bars" id="bars"></div>
-  </header>
+    <div id="statsBody">
+      <div class="legendrow" id="statsLegend"></div>
+      <div class="chartwrap" id="statsChartWrap">
+        <svg id="statsChart" role="img" aria-label="최근 14일 수정·커밋·게시 횟수 그래프"></svg>
+        <div class="ctip" id="statsTip"></div>
+      </div>
+      <p class="hint" id="statsNote">날짜는 한국시간 기준. 다백이 현황판에 올리거나 상태를 바꾸면 자동으로 세어 집니다.</p>
+    </div>
+  </section>
 
   <section class="panel decide" id="decidePanel">
     <div class="panel-head">
@@ -416,6 +473,48 @@
     상태·진행률·메모·새 작업은 서버에 저장돼서 폰·PC·다백 어디서 봐도 똑같아요.<br />
     잠금 해제 후 60초마다 자동으로 새로 불러옵니다.
   </p>
+  </div>
+
+  <div id="recordsView" hidden>
+    <header class="hero">
+      <div class="hero-top">
+        <h1 class="page">📦 완료·기록</h1>
+        <div class="tools">
+          <span class="stamp" id="recStamp">–</span>
+          <button class="btn ghost" type="button" id="recRefreshBtn" title="새로고침">↻</button>
+        </div>
+      </div>
+      <p class="sub">완료·라이브게시·보류로 넘긴 작업이 시간순으로 남아 있어요. <b>되돌리기</b>를 누르면 현황판에 다시 올라옵니다.</p>
+      <div class="stats">
+        <div class="stat">
+          <span class="k">완료</span>
+          <strong id="rDone">–</strong>
+          <span class="v">끝난 작업</span>
+        </div>
+        <div class="stat">
+          <span class="k">라이브게시</span>
+          <strong id="rLive">–</strong>
+          <span class="v">게임에 올라간 것</span>
+        </div>
+        <div class="stat">
+          <span class="k">보류</span>
+          <strong id="rHold">–</strong>
+          <span class="v">잠시 멈춘 것</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="filters">
+      <nav class="tabs" id="recTabs" aria-label="기록 프로젝트 필터"></nav>
+      <input class="search" id="recSearch" type="search" placeholder="기록 검색 — 제목·메모·버전·id" aria-label="기록 검색" />
+    </div>
+
+    <div class="reclist" id="recList"></div>
+
+    <p class="foot">
+      이 탭의 기록은 지우기 전까지 계속 남아요. <b>지우기</b>는 두 번 눌러야 지워집니다.<br />
+      위쪽 <b>🛠️ 현황판</b> 탭으로 돌아가면 진행 중인 작업만 보입니다.
+    </p>
   </div>
 
   <div id="chatView" hidden>
@@ -477,7 +576,7 @@
     '테스트게시': 's-test', '라이브게시': 's-live', '보류': 's-hold', '완료': 's-done'
   };
   var RANK = { '승인대기': 0, '진행중': 1, '검사': 2, '테스트게시': 3, '기획': 4, '보류': 5, '라이브게시': 6, '완료': 7 };
-  var CLOSED = { '라이브게시': 1, '완료': 1 };
+  var PASSED = { '라이브게시': 1, '완료': 1, '보류': 1 };   // 완료·기록 탭으로 넘어가는 상태
   var DOWORK = { '진행중': 1, '검사': 1, '테스트게시': 1 };
 
   var PLABEL = { 'arca': '🏰 아르카 성', 'jachigi': '🪵 자치기', 'app': '📱 앱 개발', 'mobile-rpg': '🐾 상주 RPG' };
@@ -486,20 +585,26 @@
   var PHEX = { 'arca': 'var(--p0)', 'jachigi': 'var(--p1)', 'app': 'var(--p2)', 'mobile-rpg': 'var(--p3)' };
 
   var LS_PASS = 'dd2:pass', LS_REMEMBER = 'dd2:remember', LS_THEME = 'dd2:theme';
-  var LS_VIEW = 'dd2:view', LS_SENDER = 'dd2:sender', LS_CHATREAD = 'dd2:chatread';
+  var LS_VIEW = 'dd2:view', LS_SENDER = 'dd2:sender', LS_CHATREAD = 'dd2:chatread', LS_STATS = 'dd2:statsopen';
 
   var S = { pass: null, items: [], releases: [], tab: 'all', q: '', decideAll: false, lastSync: null,
-            view: 'board', chat: [], chatMax: 0, chatLast: 0, chatSender: 'siheon', chatStick: true };
+            view: 'board', chat: [], chatMax: 0, chatLast: 0, chatSender: 'siheon', chatStick: true,
+            stats: null, statsOpen: true, recTab: 'all', recQ: '' };
 
   var $ = function (id) { return document.getElementById(id); };
   var lockView = $('lockView'), appView = $('appView'), pinEl = $('pin'), rememberEl = $('remember');
   var lockMsg = $('lockMsg'), enterBtn = $('enterBtn'), listEl = $('list'), decideEl = $('decideList');
-  var decideCountEl = $('decideCount'), tabsEl = $('tabs'), barsEl = $('bars'), stampEl = $('stamp');
+  var decideCountEl = $('decideCount'), tabsEl = $('tabs'), stampEl = $('stamp');
   var syncNote = $('syncNote'), toastEl = $('toast'), relEl = $('releaseList'), relCountEl = $('relCount');
   var boardViewEl = $('boardView'), chatViewEl = $('chatView'), chatBadgeEl = $('chatBadge');
   var chatScrollEl = $('chatScroll'), chatListEl = $('chatList'), chatEmptyEl = $('chatEmpty');
   var chatBodyEl = $('chatBody'), chatSenderEl = $('chatSender'), chatProjectEl = $('chatProject');
   var chatSendBtn = $('chatSendBtn'), chatStampEl = $('chatStamp'), chatSyncNote = $('chatSyncNote');
+  var recordsViewEl = $('recordsView'), recListEl = $('recList'), recTabsEl = $('recTabs');
+  var recBadgeEl = $('recBadge'), recStampEl = $('recStamp'), recSearchEl = $('recSearch');
+  var statsPanelEl = $('statsPanel'), statsBodyEl = $('statsBody'), statsChartEl = $('statsChart');
+  var statsTipEl = $('statsTip'), statsChartWrap = $('statsChartWrap'), statsLegendEl = $('statsLegend');
+  var statsNoteEl = $('statsNote'), statsToggleEl = $('statsToggle'), statsRangeEl = $('statsRange');
 
   var CONFIGURED = !!(window.SUPABASE_URL && window.SUPABASE_ANON_KEY && window.SUPABASE_URL.indexOf('http') === 0);
 
@@ -528,6 +633,9 @@
   function pcolor(p) { return PCOLOR[p] || 'p4'; }
   function phex(p) { return PHEX[p] || 'var(--p4)'; }
   function plabel(p) { return PLABEL[p] || (p || '기타'); }
+  function isPassed(t) { return !!PASSED[t.status]; }
+  // 현황판에 남는 건: 아직 안 끝난 것 + 시헌 님 확인이 필요한 것
+  function isActive(t) { return !isPassed(t) || !!t.needs_owner; }
 
   /* ── 서버 ── */
   function rpc(name, body) {
@@ -586,6 +694,7 @@
       pinEl.value = ''; enterBtn.disabled = false; pinEl.blur();
       window.scrollTo(0, 0);
       setView(S.view);
+      loadStats().catch(function () {});
       if (S.view !== 'chat') loadChat({ full: true }).catch(function () {});
     }).catch(function (err) {
       enterBtn.disabled = false;
@@ -647,35 +756,178 @@
     return out;
   }
 
-  function renderStats() {
-    var total = S.items.length, closed = 0, doing = 0, need = 0, sum = 0;
+  function counts() {
+    var c = { active: 0, need: 0, passed: 0, done: 0, live: 0, hold: 0, total: S.items.length };
     S.items.forEach(function (t) {
-      sum += (t.progress || 0);
-      if (CLOSED[t.status]) closed++;
-      if (DOWORK[t.status]) doing++;
-      if (t.needs_owner) need++;
+      if (t.needs_owner) c.need++;
+      if (isActive(t)) c.active++; else c.passed++;
+      if (t.status === '완료') c.done++;
+      else if (t.status === '라이브게시') c.live++;
+      else if (t.status === '보류') c.hold++;
     });
-    $('sDone').textContent = closed + '/' + total;
-    $('sDonePct').textContent = '평균 진행률 ' + pct(sum, total) + '%';
-    $('sDecide').textContent = need + '건';
-    $('sDoing').textContent = doing + '건';
-    decideCountEl.textContent = need + '건';
+    return c;
+  }
 
-    var html = '';
-    projectsInUse().forEach(function (p) {
-      var rows = S.items.filter(function (t) { return t.project === p; });
-      if (!rows.length) return;
-      var s = 0, d = 0;
-      rows.forEach(function (t) { s += (t.progress || 0); if (CLOSED[t.status]) d++; });
-      var pv = pct(s, rows.length);
-      html += '<div class="bar">'
-        + '<span class="lbl">' + esc(plabel(p)) + '</span>'
-        + '<span class="num">' + d + '/' + rows.length + ' · ' + pv + '%</span>'
-        + '<span class="track"><span class="fill" style="width:' + pv + '%;background:' + phex(p) + '"></span></span>'
-        + '</div>';
-    });
-    barsEl.innerHTML = html;
+  function renderStats() {
+    var c = counts();
+    $('sActive').textContent = c.active + '건';
+    $('sActivePct').textContent = '전체 ' + c.total + '건 중';
+    $('sDecide').textContent = c.need + '건';
+    $('sRecord').textContent = c.passed + '건';
+    decideCountEl.textContent = c.need + '건';
+    recBadgeEl.textContent = c.passed;
+    recBadgeEl.hidden = c.passed === 0;
+    $('rDone').textContent = String(c.done);
+    $('rLive').textContent = String(c.live);
+    $('rHold').textContent = String(c.hold);
     stampEl.textContent = '동기화 ' + fmt(S.lastSync);
+    recStampEl.textContent = '동기화 ' + fmt(S.lastSync);
+  }
+
+  /* ══ 📊 일별 활동 그래프 (외부 라이브러리 없이 인라인 SVG) ══ */
+  var SERIES = [
+    { k: 'edit', label: '수정', color: 'var(--accent)' },
+    { k: 'commit', label: '커밋', color: 'var(--p3)' },
+    { k: 'release', label: '게시', color: 'var(--p1)' }
+  ];
+
+  function niceStep(x) {
+    if (!(x > 0)) return 1;
+    var pow = Math.pow(10, Math.floor(Math.log10(x)));
+    var n = x / pow;
+    var m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10;
+    return m * pow;
+  }
+
+  function renderLegend() {
+    var t = (S.stats && S.stats.totals) || {};
+    statsLegendEl.innerHTML = SERIES.map(function (s) {
+      return '<span class="lg"><i class="dot" style="background:' + s.color + '"></i>'
+        + s.label + ' <b>' + (t[s.k] || 0) + '</b></span>';
+    }).join('');
+  }
+
+  function hideTip() { statsTipEl.classList.remove('show'); }
+
+  function bindChartEvents(days, padL, band, padT, plotH) {
+    var hits = statsChartEl.querySelectorAll('.chit');
+    function show() {
+      var i = parseInt(this.getAttribute('data-i'), 10);
+      var d = days[i];
+      if (!d) return;
+      statsTipEl.innerHTML = '<b>' + d.day.slice(5).replace('-', '/') + '</b>'
+        + SERIES.map(function (s) {
+            return '<div class="row"><i class="dot" style="background:' + s.color + '"></i>'
+              + s.label + ' <b>' + (d[s.k] || 0) + '</b></div>';
+          }).join('');
+      var x = padL + band * i + band / 2;
+      statsTipEl.style.left = x + 'px';
+      statsTipEl.style.top = (padT + plotH * 0.5) + 'px';
+      statsTipEl.classList.add('show');
+    }
+    for (var i = 0; i < hits.length; i++) {
+      hits[i].addEventListener('mouseenter', show);
+      hits[i].addEventListener('click', show);
+      hits[i].addEventListener('touchstart', function () { show.call(this); }, { passive: true });
+    }
+    statsChartEl.addEventListener('mouseleave', hideTip);
+    statsChartEl.addEventListener('touchend', function () { setTimeout(hideTip, 1600); }, { passive: true });
+  }
+
+  function renderStatsChart() {
+    var days = (S.stats && S.stats.days) || [];
+    renderLegend();
+    if (!days.length) {
+      statsChartEl.innerHTML = '';
+      statsChartEl.setAttribute('viewBox', '0 0 300 60');
+      statsNoteEl.textContent = '통계를 아직 불러오지 못했어요.';
+      return;
+    }
+    var W = Math.max(260, Math.round(statsChartWrap.clientWidth || 640));
+    var H = W < 520 ? 168 : 196;
+    var padL = W < 420 ? 24 : 32, padR = 8, padT = 12, padB = 22;
+    var plotW = W - padL - padR, plotH = H - padT - padB;
+    var maxV = 0;
+    days.forEach(function (d) {
+      SERIES.forEach(function (s) { if ((d[s.k] || 0) > maxV) maxV = d[s.k] || 0; });
+    });
+    var step = niceStep(maxV / 4);
+    var top = Math.max(step, Math.ceil(maxV / step) * step);
+    var band = plotW / days.length;
+    var bw = Math.max(3, Math.min(16, (band * 0.66) / 3));
+    var gap = Math.max(1, bw * 0.22);
+    var gw = bw * 3 + gap * 2;
+    var todayIdx = days.length - 1;
+    var out = [];
+
+    out.push('<rect x="' + (padL + band * todayIdx).toFixed(1) + '" y="' + padT + '" width="' + band.toFixed(1)
+      + '" height="' + plotH + '" rx="6" fill="var(--bg-soft)" opacity=".6"></rect>');
+
+    for (var v = 0; v <= top + 0.0001; v += step) {
+      var y = padT + plotH - (v / top) * plotH;
+      out.push('<line x1="' + padL + '" x2="' + (W - padR) + '" y1="' + y.toFixed(1) + '" y2="' + y.toFixed(1)
+        + '" stroke="var(--line-soft)" stroke-width="1"></line>');
+      out.push('<text x="' + (padL - 6) + '" y="' + (y + 3.5).toFixed(1)
+        + '" text-anchor="end" font-size="9.5" fill="var(--text-dim)">' + Math.round(v) + '</text>');
+    }
+
+    days.forEach(function (d, i) {
+      var cx = padL + band * i + band / 2;
+      var gx = cx - gw / 2;
+      SERIES.forEach(function (s, si) {
+        var val = d[s.k] || 0;
+        if (!val) return;
+        var h = Math.max(1.5, (val / top) * plotH);
+        var by = padT + plotH - h;
+        out.push('<rect x="' + (gx + si * (bw + gap)).toFixed(1) + '" y="' + by.toFixed(1)
+          + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1)
+          + '" rx="' + Math.min(3, bw / 2).toFixed(1) + '" fill="' + s.color
+          + '" opacity="' + (i === todayIdx ? '.98' : '.88') + '"></rect>');
+      });
+    });
+
+    var everyN = band < 24 ? Math.ceil(days.length / (W < 420 ? 4 : 7)) : 1;
+    days.forEach(function (d, i) {
+      if (i % everyN !== 0 && i !== todayIdx) return;
+      var cx = padL + band * i + band / 2;
+      var lbl = i === todayIdx ? '오늘' : d.day.slice(5).replace('-', '/');
+      out.push('<text x="' + cx.toFixed(1) + '" y="' + (H - 6)
+        + '" text-anchor="middle" font-size="9.5" fill="var(--text-dim)">' + lbl + '</text>');
+    });
+
+    days.forEach(function (d, i) {
+      out.push('<rect class="chit" data-i="' + i + '" x="' + (padL + band * i).toFixed(1) + '" y="' + padT
+        + '" width="' + band.toFixed(1) + '" height="' + plotH + '" fill="transparent"></rect>');
+    });
+
+    statsChartEl.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    statsChartEl.setAttribute('width', W);
+    statsChartEl.setAttribute('height', H);
+    statsChartEl.innerHTML = out.join('');
+    bindChartEvents(days, padL, band, padT, plotH);
+
+    var tot = (S.stats && S.stats.totals) || {};
+    statsRangeEl.textContent = '최근 ' + days.length + '일';
+    statsNoteEl.textContent = '최근 ' + days.length + '일 합계 — 수정 ' + (tot.edit || 0)
+      + ' · 커밋 ' + (tot.commit || 0) + ' · 게시 ' + (tot.release || 0);
+  }
+
+  function setStatsOpen(open) {
+    S.statsOpen = !!open;
+    statsBodyEl.hidden = !S.statsOpen;
+    statsToggleEl.textContent = S.statsOpen ? '접기' : '펼치기';
+    try { localStorage.setItem(LS_STATS, S.statsOpen ? '1' : '0'); } catch (e) {}
+    if (S.statsOpen) renderStatsChart(); else hideTip();
+  }
+
+  function loadStats() {
+    if (!S.pass) return Promise.resolve(null);
+    return rpc('dev_board_stats', { 'p_pass': S.pass, 'p_days': 14 }).then(function (j) {
+      if (!j || !j.ok) throw new Error(errText(j && j.error ? j.error : 'unknown'));
+      S.stats = j;
+      if (S.statsOpen) renderStatsChart();
+      return j;
+    });
   }
 
   function renderDecide() {
@@ -710,7 +962,7 @@
     projectsInUse().forEach(function (p) { defs.push({ k: p, label: plabel(p) }); });
     tabsEl.innerHTML = defs.map(function (d) {
       var rows = S.items.filter(function (t) { return d.k === 'all' || t.project === d.k; });
-      var open = rows.filter(function (t) { return !CLOSED[t.status]; }).length;
+      var open = rows.filter(isActive).length;
       return '<button class="tab" type="button" role="tab" data-tab="' + esc(d.k) + '" aria-selected="' + (S.tab === d.k) + '">'
         + d.label + '<span class="n">' + open + '</span></button>';
     }).join('');
@@ -718,7 +970,7 @@
 
   function cardHTML(t) {
     var cls = pcolor(t.project);
-    var isClosed = !!CLOSED[t.status];
+    var isClosed = isPassed(t);
     var opts = STATUSES.map(function (s) {
       return '<option value="' + s + '"' + (s === t.status ? ' selected' : '') + '>' + s + '</option>';
     }).join('');
@@ -747,7 +999,8 @@
       + '<input class="note" type="text" maxlength="1000" data-act="note" data-id="' + esc(t.id) + '" value="' + esc(t.note || '') + '" placeholder="메모 — 적으면 저장돼요" />'
       + '<div class="meta"><span class="id">' + esc(t.id) + '</span><span class="when">' + fmt(t.updated_at) + '</span></div>'
       + '<div class="acts">'
-      +   '<button class="btn danger" type="button" data-act="del" data-id="' + esc(t.id) + '">지우기</button>'
+      +   '<button class="btn ok" type="button" data-act="finish" data-id="' + esc(t.id) + '">✓ 완료로</button>'
+      +   '<button class="btn ghost" type="button" data-act="hold" data-id="' + esc(t.id) + '">⏸ 보류로</button>'
       + '</div>'
       + '</article>';
   }
@@ -755,6 +1008,7 @@
   function renderList() {
     var q = (S.q || '').trim().toLowerCase();
     var rows = S.items.filter(function (t) {
+      if (!isActive(t)) return false;
       if (S.tab !== 'all' && t.project !== S.tab) return false;
       if (!q) return true;
       return (t.title + ' ' + t.feature + ' ' + t.id + ' ' + t.version + ' ' + t.note + ' ' + t.project)
@@ -770,7 +1024,8 @@
       return String(a.id) < String(b.id) ? -1 : 1;
     });
     if (!rows.length) {
-      listEl.innerHTML = '<div class="empty">' + (q ? '검색 결과가 없어요.' : '이 프로젝트에는 아직 작업이 없어요. 아래에서 추가해 보세요.') + '</div>';
+      listEl.innerHTML = '<div class="empty">' + (q ? '검색 결과가 없어요.' : '이 프로젝트에는 지금 진행 중인 작업이 없어요. 끝난 일은 📦 완료·기록 탭에 있어요.')
+        + '</div>';
       return;
     }
     listEl.innerHTML = rows.map(cardHTML).join('');
@@ -793,8 +1048,74 @@
     }).join('');
   }
 
+  function recRowHTML(t) {
+    return '<div class="recrow' + (t.needs_owner ? ' open' : '') + '" data-id="' + esc(t.id) + '">'
+      + '<div class="rd" title="' + esc(fmt(t.updated_at)) + '">' + esc(fmt(t.updated_at, false)) + '</div>'
+      + '<div class="rmain">'
+      +   '<div class="rt"><span class="chip mini ' + pcolor(t.project) + '">' + esc(plabel(t.project)) + '</span>'
+      +     esc(t.title || '(제목 없음)') + '</div>'
+      +   '<div class="rm">'
+      +     '<span class="badge ' + (SCLS[t.status] || 's-plan') + '" style="font-size:10px;padding:2px 7px;">' + esc(t.status) + '</span>'
+      +     (t.version ? '<span class="ver">' + esc(t.version) + '</span>' : '')
+      +     (t.commit ? '<span class="ver">' + esc(t.commit) + '</span>' : '')
+      +     '<span class="ver">' + esc(fmt(t.updated_at)) + '</span>'
+      +   '</div>'
+      +   (t.note ? '<div class="rn">' + esc(t.note) + '</div>' : '')
+      + '</div>'
+      + '<div class="racts">'
+      +   '<button class="btn ghost" type="button" data-act="reopen" data-id="' + esc(t.id) + '">되돌리기</button>'
+      +   '<button class="btn danger" type="button" data-act="del" data-id="' + esc(t.id) + '">지우기</button>'
+      + '</div>'
+      + '</div>';
+  }
+
+  function renderRecords() {
+    var defs = [{ k: 'all', label: '전체' }];
+    projectsInUse().forEach(function (p) { defs.push({ k: p, label: plabel(p) }); });
+    recTabsEl.innerHTML = defs.map(function (d) {
+      var n = S.items.filter(function (t) {
+        return !isActive(t) && (d.k === 'all' || t.project === d.k);
+      }).length;
+      return '<button class="tab" type="button" role="tab" data-rectab="' + esc(d.k) + '" aria-selected="' + (S.recTab === d.k) + '">'
+        + d.label + '<span class="n">' + n + '</span></button>';
+    }).join('');
+
+    var q = (S.recQ || '').trim().toLowerCase();
+    var rows = S.items.filter(function (t) {
+      if (isActive(t)) return false;
+      if (S.recTab !== 'all' && t.project !== S.recTab) return false;
+      if (!q) return true;
+      return (t.title + ' ' + (t.feature || '') + ' ' + (t.version || '') + ' ' + (t.commit || '') + ' ' + (t.note || '') + ' ' + t.id)
+        .toLowerCase().indexOf(q) >= 0;
+    });
+    rows.sort(function (a, b) {
+      var ua = a.updated_at ? Date.parse(a.updated_at) : 0;
+      var ub = b.updated_at ? Date.parse(b.updated_at) : 0;
+      return ub - ua;
+    });
+    if (!rows.length) {
+      recListEl.innerHTML = '<div class="empty">' + (q ? '검색 결과가 없어요.' : '아직 완료·기록으로 넘긴 작업이 없어요.') + '</div>';
+      return;
+    }
+
+    var groups = {}, order = [];
+    rows.forEach(function (t) {
+      var key = t.updated_at ? String(t.updated_at).slice(0, 7) : '----';
+      if (!groups[key]) { groups[key] = []; order.push(key); }
+      groups[key].push(t);
+    });
+    recListEl.innerHTML = order.map(function (key) {
+      var list = groups[key];
+      var head = key === '----' ? '날짜 없음' : (key.slice(0, 4) + '년 ' + parseInt(key.slice(5, 7), 10) + '월');
+      return '<section class="recgroup">'
+        + '<h3 class="rechead">' + esc(head) + '<span class="n">' + list.length + '건</span></h3>'
+        + '<div class="recrows">' + list.map(recRowHTML).join('') + '</div>'
+        + '</section>';
+    }).join('');
+  }
+
   function renderAll() {
-    renderStats(); renderDecide(); renderTabs(); renderList(); renderReleases();
+    renderStats(); renderDecide(); renderTabs(); renderList(); renderReleases(); renderRecords();
   }
 
   /* ══ 대화방 ══ */
@@ -919,14 +1240,20 @@
     });
   }
   function setView(v) {
-    S.view = v === 'chat' ? 'chat' : 'board';
+    S.view = (v === 'chat' || v === 'records') ? v : 'board';
     boardViewEl.hidden = S.view !== 'board';
+    recordsViewEl.hidden = S.view !== 'records';
     chatViewEl.hidden = S.view !== 'chat';
     var tabs = document.querySelectorAll('.vtab');
     for (var i = 0; i < tabs.length; i++) {
       tabs[i].setAttribute('aria-selected', tabs[i].getAttribute('data-view') === S.view ? 'true' : 'false');
     }
     try { localStorage.setItem(LS_VIEW, S.view); } catch (e) {}
+    if (S.view === 'board' && S.statsOpen && S.stats) renderStatsChart();
+    if (S.view === 'records') {
+      renderRecords();
+      window.scrollTo(0, 0);
+    }
     if (S.view === 'chat') {
       loadChat({ full: true }).then(function () {
         scrollChatBottom();
@@ -997,7 +1324,8 @@
       renderAll();
       saveItem({ id: id, status: next }).then(function () {
         renderAll();
-        toast('상태 → ' + next);
+        if (PASSED[next]) toast('📦 ' + next + ' — 완료·기록으로 옮겼어요');
+        else toast('상태 → ' + next);
       }).catch(function (err) {
         t.status = prev; renderAll();
         toast('상태 저장 실패 — ' + err.message, true);
@@ -1012,6 +1340,12 @@
       renderTabs(); renderList();
       return;
     }
+    var recTabBtn = e.target.closest ? e.target.closest('[data-rectab]') : null;
+    if (recTabBtn) {
+      S.recTab = recTabBtn.getAttribute('data-rectab');
+      renderRecords();
+      return;
+    }
     var btn = e.target.closest ? e.target.closest('[data-act]') : null;
     if (!btn) return;
     var act = btn.getAttribute('data-act');
@@ -1020,6 +1354,41 @@
 
     var id = btn.getAttribute('data-id');
     if (!id) return;
+
+    if (act === 'finish' || act === 'hold') {
+      var it = findItem(id);
+      if (!it) return;
+      var next2 = act === 'finish' ? '완료' : '보류';
+      var prev2 = it.status;
+      var patch = { id: id, status: next2 };
+      it.status = next2;
+      if (act === 'finish') { it.progress = 100; patch.progress = 100; }
+      renderAll();
+      saveItem(patch).then(function () {
+        renderAll();
+        toast('📦 완료·기록으로 옮겼어요 — ' + next2 + (S.view === 'board' ? ' (위 📦 탭에 있어요)' : ''));
+      }).catch(function (err) {
+        it.status = prev2; renderAll();
+        toast('저장 실패 — ' + err.message, true);
+      });
+      return;
+    }
+
+    if (act === 'reopen') {
+      var it2 = findItem(id);
+      if (!it2) return;
+      var prev3 = it2.status;
+      it2.status = '진행중';
+      renderAll();
+      saveItem({ id: id, status: '진행중' }).then(function () {
+        renderAll();
+        toast('🛠️ 현황판으로 되돌렸어요');
+      }).catch(function (err) {
+        it2.status = prev3; renderAll();
+        toast('저장 실패 — ' + err.message, true);
+      });
+      return;
+    }
 
     if (act === 'answered') {
       var t = findItem(id);
@@ -1044,6 +1413,23 @@
   });
 
   $('search').addEventListener('input', function (e) { S.q = e.target.value; renderList(); });
+  recSearchEl.addEventListener('input', function (e) { S.recQ = e.target.value; renderRecords(); });
+
+  /* ── 통계 · 기록 이벤트 ── */
+  $('sRecBtn').addEventListener('click', function () { setView('records'); });
+  statsToggleEl.addEventListener('click', function () { setStatsOpen(!S.statsOpen); });
+  $('recRefreshBtn').addEventListener('click', function () {
+    if (!S.pass) return;
+    Promise.all([loadBoard(S.pass), loadStats()]).then(function () { toast('기록을 새로 불러왔어요'); })
+      .catch(function (err) { toast('불러오기 실패 — ' + err.message, true); });
+  });
+  var resizeTimer = null;
+  window.addEventListener('resize', function () {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (S.statsOpen && S.view === 'board' && S.stats) renderStatsChart();
+    }, 160);
+  });
 
   /* ── 대화방 이벤트 ── */
   document.addEventListener('click', function (e) {
@@ -1109,7 +1495,7 @@
   $('refreshBtn').addEventListener('click', function () {
     if (!S.pass) return;
     syncNote.textContent = '· 불러오는 중';
-    loadBoard(S.pass).then(function () { syncNote.textContent = ''; toast('새로 불러왔어요'); })
+    Promise.all([loadBoard(S.pass), loadStats()]).then(function () { syncNote.textContent = ''; toast('새로 불러왔어요'); })
       .catch(function (err) { syncNote.textContent = ''; toast('불러오기 실패 — ' + err.message, true); });
   });
 
@@ -1142,6 +1528,7 @@
       if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) return;
       if (Object.keys(noteTimers).length || Object.keys(progTimers).length) return;
       loadBoard(S.pass).catch(function () {});
+      loadStats().catch(function () {});
     }
   }, 5000);
 
@@ -1158,9 +1545,12 @@
     try {
       S.chatSender = localStorage.getItem(LS_SENDER) || 'siheon';
       S.chatLast = parseInt(localStorage.getItem(LS_CHATREAD) || '0', 10) || 0;
-      S.view = localStorage.getItem(LS_VIEW) === 'chat' ? 'chat' : 'board';
+      var lv = localStorage.getItem(LS_VIEW);
+      S.view = (lv === 'chat' || lv === 'records') ? lv : 'board';
+      S.statsOpen = localStorage.getItem(LS_STATS) !== '0';
     } catch (e) {}
     chatSenderEl.value = S.chatSender;
+    setStatsOpen(S.statsOpen);
 
     if (!CONFIGURED) {
       lockMsg.className = 'msg info';

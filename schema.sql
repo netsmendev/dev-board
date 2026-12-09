@@ -672,3 +672,203 @@ revoke all on function public.dev_chat_ack(text, bigint[])           from public
 grant execute on function public.dev_chat_list(text, bigint, boolean) to anon, authenticated;
 grant execute on function public.dev_chat_send(text, text, text, text) to anon, authenticated;
 grant execute on function public.dev_chat_ack(text, bigint[])           to anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- 15. 📊 일별 활동 로그 (수정 · 커밋 · 게시) + 통계 RPC
+--     · dev_items INSERT/UPDATE, releases INSERT 자동 트리거
+--     · 하루 경계는 한국시간(KST) 기준
+--     · 표는 anon/authenticated 직접 접근 불가(권한 회수 + RLS, 정책 0건).
+--       비밀번호를 검증하는 dev_board_stats RPC 로만 읽는다.
+-- ---------------------------------------------------------------------
+create table if not exists public.dev_activity_log (
+  id         bigserial   primary key,
+  day        date        not null,                    -- KST 날짜
+  kind       text        not null,                    -- edit / commit / release
+  project    text        not null default '',
+  item_id    text        not null default '',
+  src        text        not null default 'trigger',  -- trigger / backfill
+  created_at timestamptz not null default now(),
+  constraint dev_activity_log_kind_chk check (kind in ('edit','commit','release'))
+);
+create index if not exists dev_activity_log_day_idx on public.dev_activity_log (day, kind);
+create index if not exists dev_activity_log_item_idx on public.dev_activity_log (item_id, day);
+
+alter table public.dev_activity_log enable row level security;
+revoke all on public.dev_activity_log from anon, authenticated;
+revoke all on public.dev_activity_log from public;
+revoke all on sequence public.dev_activity_log_id_seq from anon, authenticated;
+revoke all on sequence public.dev_activity_log_id_seq from public;
+
+-- 15-1. dev_items 트리거 — 수정 / 커밋 / 게시
+create or replace function public.dev_items_activity()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  d date;
+begin
+  if tg_op = 'INSERT' then
+    d := coalesce((new.updated_at at time zone 'Asia/Seoul')::date,
+                  (now() at time zone 'Asia/Seoul')::date);
+    insert into public.dev_activity_log (day, kind, project, item_id)
+    values (d, 'edit', coalesce(new.project, ''), new.id);
+
+    if coalesce(new."commit", '') <> '' then
+      insert into public.dev_activity_log (day, kind, project, item_id)
+      values (d, 'commit', coalesce(new.project, ''), new.id);
+    end if;
+
+    if new.status in ('테스트게시', '라이브게시') then
+      insert into public.dev_activity_log (day, kind, project, item_id)
+      values (d, 'release', coalesce(new.project, ''), new.id);
+    end if;
+
+    return new;
+  end if;
+
+  -- UPDATE — 실제로 내용이 바뀐 경우에만 센다(같은 값으로 다시 올린 upsert 는 제외)
+  if (to_jsonb(new) - 'updated_at') is distinct from (to_jsonb(old) - 'updated_at') then
+    d := coalesce((new.updated_at at time zone 'Asia/Seoul')::date,
+                  (now() at time zone 'Asia/Seoul')::date);
+
+    insert into public.dev_activity_log (day, kind, project, item_id)
+    values (d, 'edit', coalesce(new.project, ''), new.id);
+
+    if coalesce(new."commit", '') <> ''
+       and new."commit" is distinct from old."commit" then
+      insert into public.dev_activity_log (day, kind, project, item_id)
+      values (d, 'commit', coalesce(new.project, ''), new.id);
+    end if;
+
+    if new.status in ('테스트게시', '라이브게시')
+       and new.status is distinct from old.status then
+      insert into public.dev_activity_log (day, kind, project, item_id)
+      values (d, 'release', coalesce(new.project, ''), new.id);
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists dev_items_activity_trg on public.dev_items;
+create trigger dev_items_activity_trg
+  after insert or update on public.dev_items
+  for each row execute function public.dev_items_activity();
+
+-- 15-2. releases 트리거 — 게시
+create or replace function public.releases_activity()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  d date;
+begin
+  d := coalesce((new.published_at at time zone 'Asia/Seoul')::date,
+                (now() at time zone 'Asia/Seoul')::date);
+  insert into public.dev_activity_log (day, kind, project, item_id)
+  values (d, 'release', coalesce(new.project, ''), 'release:' || new.id);
+  return new;
+end;
+$$;
+
+drop trigger if exists releases_activity_trg on public.releases;
+create trigger releases_activity_trg
+  after insert on public.releases
+  for each row execute function public.releases_activity();
+
+-- 15-3. 과거 데이터 백필 — 이미 있는 (날짜·종류·항목)은 건너뛴다(재실행 안전)
+insert into public.dev_activity_log (day, kind, project, item_id, src)
+select s.day, 'edit', s.project, s.id, 'backfill'
+  from (select (d.updated_at at time zone 'Asia/Seoul')::date as day, d.project, d.id
+          from public.dev_items d) s
+ where not exists (select 1 from public.dev_activity_log l
+                    where l.kind = 'edit' and l.item_id = s.id and l.day = s.day);
+
+insert into public.dev_activity_log (day, kind, project, item_id, src)
+select s.day, 'commit', s.project, s.id, 'backfill'
+  from (select (d.updated_at at time zone 'Asia/Seoul')::date as day, d.project, d.id
+          from public.dev_items d
+         where coalesce(d."commit", '') <> '') s
+ where not exists (select 1 from public.dev_activity_log l
+                    where l.kind = 'commit' and l.item_id = s.id and l.day = s.day);
+
+insert into public.dev_activity_log (day, kind, project, item_id, src)
+select s.day, 'release', s.project, 'release:' || s.id, 'backfill'
+  from (select (r.published_at at time zone 'Asia/Seoul')::date as day, r.project, r.id
+          from public.releases r) s
+ where not exists (select 1 from public.dev_activity_log l
+                    where l.kind = 'release' and l.item_id = 'release:' || s.id and l.day = s.day);
+
+-- 15-4. RPC — 일별 통계 (기본 최근 14일, 최대 90일)
+--      body: {"p_pass":"...","p_days":14}
+create or replace function public.dev_board_stats(p_pass text, p_days integer default 14)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  n int;
+  today date;
+  series jsonb;
+  tot jsonb;
+begin
+  err := public.dev_board_auth(p_pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+
+  n := least(greatest(coalesce(p_days, 14), 1), 90);
+  today := (now() at time zone 'Asia/Seoul')::date;
+
+  select jsonb_agg(jsonb_build_object(
+           'day', to_char(d.day, 'YYYY-MM-DD'),
+           'edit', coalesce(a.edit, 0),
+           'commit', coalesce(a.commit, 0),
+           'release', coalesce(a.release, 0))
+           order by d.day)
+    into series
+    from (select (today - i) as day from generate_series(0, n - 1) as i) d
+    left join (
+      select day,
+             count(*) filter (where kind = 'edit')    as edit,
+             count(*) filter (where kind = 'commit')  as commit,
+             count(*) filter (where kind = 'release') as release
+        from public.dev_activity_log
+       where day between (today - (n - 1)) and today
+       group by day
+    ) a on a.day = d.day;
+
+  select jsonb_build_object(
+           'edit',    count(*) filter (where kind = 'edit'),
+           'commit',  count(*) filter (where kind = 'commit'),
+           'release', count(*) filter (where kind = 'release'))
+    into tot
+    from public.dev_activity_log
+   where day between (today - (n - 1)) and today;
+
+  return jsonb_build_object(
+    'ok', true,
+    'days', coalesce(series, '[]'::jsonb),
+    'totals', coalesce(tot, '{}'::jsonb),
+    'days_count', n,
+    'today', to_char(today, 'YYYY-MM-DD'),
+    'server_time', now());
+end;
+$$;
+
+-- 15-5. 권한 — 통계 RPC 하나만 anon 에게
+revoke all on function public.dev_items_activity() from public, anon, authenticated;
+revoke all on function public.releases_activity() from public, anon, authenticated;
+revoke all on function public.dev_board_stats(text, integer) from public, authenticated;
+grant execute on function public.dev_board_stats(text, integer) to anon, authenticated;
+
+-- 확인용(선택)
+-- select day, kind, count(*) from public.dev_activity_log group by 1,2 order by 1,2;
+-- select public.dev_board_stats('비밀번호', 14);
