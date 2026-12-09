@@ -921,13 +921,21 @@
     if (S.statsOpen) renderStatsChart(); else hideTip();
   }
 
-  function loadStats() {
+  function loadStats(attempt) {
     if (!S.pass) return Promise.resolve(null);
+    attempt = attempt || 0;
     return rpc('dev_board_stats', { 'p_pass': S.pass, 'p_days': 14 }).then(function (j) {
       if (!j || !j.ok) throw new Error(errText(j && j.error ? j.error : 'unknown'));
       S.stats = j;
       if (S.statsOpen) renderStatsChart();
       return j;
+    }).catch(function (err) {
+      // 첫 호출이 가끔 빈손으로 돌아온다 — 잠깐 뒤 두 번 더 시도한다
+      if (attempt < 2) {
+        return new Promise(function (res) { setTimeout(res, 700); })
+          .then(function () { return loadStats(attempt + 1); });
+      }
+      throw err;
     });
   }
 
