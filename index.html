@@ -269,9 +269,10 @@
   .chartwrap{position:relative;}
   .chartwrap svg{display:block;width:100%;height:auto;touch-action:pan-y;}
   .ctip{position:absolute;pointer-events:none;transform:translate(-50%,-108%);background:var(--text);color:var(--bg);
-    font-size:11px;padding:6px 9px;border-radius:8px;white-space:nowrap;opacity:0;transition:opacity .12s ease;
+    font-size:11px;padding:6px 9px;border-radius:8px;white-space:nowrap;opacity:0;visibility:hidden;
+    transition:opacity .12s ease, visibility .12s ease;
     z-index:5;line-height:1.55;box-shadow:var(--shadow);}
-  .ctip.show{opacity:1;}
+  .ctip.show{opacity:1;visibility:visible;}
   .ctip b{font-weight:700;}
   .ctip .row{display:flex;gap:6px;align-items:center;}
   .ctip .dot{width:7px;height:7px;border-radius:2px;display:inline-block;}
@@ -809,7 +810,7 @@
 
   function hideTip() { statsTipEl.classList.remove('show'); }
 
-  function bindChartEvents(days, padL, band, padT, plotH) {
+  function bindChartEvents(days, padL, band, padT, plotH, W) {
     var hits = statsChartEl.querySelectorAll('.chit');
     function show() {
       var i = parseInt(this.getAttribute('data-i'), 10);
@@ -821,7 +822,7 @@
               + s.label + ' <b>' + (d[s.k] || 0) + '</b></div>';
           }).join('');
       var x = padL + band * i + band / 2;
-      statsTipEl.style.left = x + 'px';
+      statsTipEl.style.left = Math.max(70, Math.min(W - 70, x)) + 'px';
       statsTipEl.style.top = (padT + plotH * 0.5) + 'px';
       statsTipEl.classList.add('show');
     }
@@ -904,7 +905,7 @@
     statsChartEl.setAttribute('width', W);
     statsChartEl.setAttribute('height', H);
     statsChartEl.innerHTML = out.join('');
-    bindChartEvents(days, padL, band, padT, plotH);
+    bindChartEvents(days, padL, band, padT, plotH, W);
 
     var tot = (S.stats && S.stats.totals) || {};
     statsRangeEl.textContent = '최근 ' + days.length + '일';
