@@ -837,6 +837,7 @@
 
   function renderStatsChart() {
     var days = (S.stats && S.stats.days) || [];
+    hideTip();
     renderLegend();
     if (!days.length) {
       statsChartEl.innerHTML = '';
