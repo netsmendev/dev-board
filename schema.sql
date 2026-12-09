@@ -498,3 +498,169 @@ on conflict (id) do nothing;
 -- ---------------------------------------------------------------------
 -- select project, status, count(*) from public.dev_items group by 1,2 order by 1,2;
 -- select count(*) from public.releases;
+
+-- ---------------------------------------------------------------------
+-- 14. 💬 대화방 — 시헌 · 피둥이 · 다백 3자 메시지
+--     표는 anon/authenticated 직접 접근 불가(권한 회수 + RLS, 정책 0건).
+--     비밀번호를 검증하는 아래 RPC 3개로만 읽고 쓴다.
+-- ---------------------------------------------------------------------
+create table if not exists public.dev_messages (
+  id             bigserial primary key,
+  sender         text        not null,                 -- siheon / pidung / dabaek
+  body           text        not null,                 -- 메시지 본문(최대 4000자)
+  project        text,                                  -- 선택 태그: arca / jachigi / app / mobile-rpg ...
+  read_by_dabaek boolean     not null default false,    -- 다백이 읽었는지
+  created_at     timestamptz not null default now(),
+  constraint dev_messages_sender_chk check (sender in ('siheon','pidung','dabaek')),
+  constraint dev_messages_body_chk   check (char_length(body) between 1 and 4000)
+);
+
+create index if not exists dev_messages_id_idx     on public.dev_messages (id desc);
+create index if not exists dev_messages_unread_idx on public.dev_messages (id) where not read_by_dabaek;
+
+alter table public.dev_messages enable row level security;
+revoke all on public.dev_messages        from anon, authenticated;
+revoke all on public.dev_messages        from public;
+revoke all on sequence public.dev_messages_id_seq from anon, authenticated;
+revoke all on sequence public.dev_messages_id_seq from public;
+
+-- 14-1. 읽기 — p_since_id 이후 메시지(최대 200건) / p_only_unread=true 면 다백 미확인만
+create or replace function public.dev_chat_list(
+  p_pass        text,
+  p_since_id    bigint  default 0,
+  p_only_unread boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  msgs jsonb;
+  v_max bigint;
+  v_unread int;
+begin
+  err := public.dev_board_auth(p_pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'id', m.id, 'sender', m.sender, 'body', m.body, 'project', m.project,
+           'read_by_dabaek', m.read_by_dabaek, 'created_at', m.created_at)
+           order by m.id), '[]'::jsonb)
+    into msgs
+    from (
+      select * from public.dev_messages
+       where id > greatest(coalesce(p_since_id, 0), 0)
+         and (not coalesce(p_only_unread, false) or not read_by_dabaek)
+       order by id desc
+       limit 200
+    ) m;
+
+  select coalesce(max(id), 0) into v_max from public.dev_messages;
+
+  select count(*) into v_unread
+    from public.dev_messages
+   where not read_by_dabaek and sender <> 'dabaek';
+
+  return jsonb_build_object(
+    'ok', true,
+    'messages', msgs,
+    'max_id', v_max,
+    'unread_for_dabaek', v_unread,
+    'server_time', now());
+end;
+$$;
+
+-- 14-2. 보내기 — 다백이 보낸 메시지는 자기 것이므로 읽음(true)으로 넣는다
+create or replace function public.dev_chat_send(
+  p_pass    text,
+  p_sender  text,
+  p_body    text,
+  p_project text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  v_sender text;
+  v_body text;
+  v_project text;
+  rec public.dev_messages;
+begin
+  err := public.dev_board_auth(p_pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+
+  v_sender := lower(btrim(coalesce(p_sender, '')));
+  if v_sender = '' then v_sender := 'siheon'; end if;
+  if v_sender not in ('siheon','pidung','dabaek') then
+    return jsonb_build_object('ok', false, 'error', 'bad_sender');
+  end if;
+
+  v_body := btrim(coalesce(p_body, ''));
+  if v_body = '' then
+    return jsonb_build_object('ok', false, 'error', 'empty_body');
+  end if;
+  v_body := left(v_body, 4000);
+
+  v_project := nullif(btrim(coalesce(p_project, '')), '');
+
+  insert into public.dev_messages (sender, body, project, read_by_dabaek)
+  values (v_sender, v_body, v_project, v_sender = 'dabaek')
+  returning * into rec;
+
+  return jsonb_build_object('ok', true, 'message', jsonb_build_object(
+    'id', rec.id, 'sender', rec.sender, 'body', rec.body, 'project', rec.project,
+    'read_by_dabaek', rec.read_by_dabaek, 'created_at', rec.created_at));
+end;
+$$;
+
+-- 14-3. 읽음 처리 — 다백이 받은 메시지를 읽음으로
+--     body: {"p_pass":"...","p_ids":[12,13,14]}
+create or replace function public.dev_chat_ack(
+  p_pass text,
+  p_ids  bigint[]
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  err text;
+  n int := 0;
+begin
+  err := public.dev_board_auth(p_pass);
+  if err is not null then
+    return jsonb_build_object('ok', false, 'error', err);
+  end if;
+
+  if p_ids is null or array_length(p_ids, 1) is null then
+    return jsonb_build_object('ok', true, 'acked', 0);
+  end if;
+
+  update public.dev_messages
+     set read_by_dabaek = true
+   where id = any(p_ids)
+     and not read_by_dabaek
+     and sender <> 'dabaek';
+  get diagnostics n = row_count;
+
+  return jsonb_build_object('ok', true, 'acked', n);
+end;
+$$;
+
+revoke all on function public.dev_chat_list(text, bigint, boolean) from public, authenticated;
+revoke all on function public.dev_chat_send(text, text, text, text) from public, authenticated;
+revoke all on function public.dev_chat_ack(text, bigint[])           from public, authenticated;
+
+grant execute on function public.dev_chat_list(text, bigint, boolean) to anon, authenticated;
+grant execute on function public.dev_chat_send(text, text, text, text) to anon, authenticated;
+grant execute on function public.dev_chat_ack(text, bigint[])           to anon, authenticated;

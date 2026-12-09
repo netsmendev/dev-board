@@ -5,17 +5,18 @@
 - 비밀번호를 넣으면 열린다. 브라우저별로 비밀번호를 기억할 수 있다.
 - 데이터는 Supabase(Postgres, Seoul)에 있고, 폰·PC·다백이 같은 판을 본다.
 - 화면은 60초마다 자동으로 새로 읽는다. 다백이 작업을 밀어 넣으면 1분 안에 보인다.
+- 상단 `💬 대화방` 탭에서 시헌·피둥이·다백 셋이 실시간으로 말한다(5초마다 새 메시지).
 
 ## 구성
 | 파일 | 내용 |
 | --- | --- |
-| `index.html` | 잠금 화면 + 현황판 (상태·진행률·메모·새 작업·확인 대기·게시 기록) |
+| `index.html` | 잠금 화면 + 현황판(상태·진행률·메모·새 작업·확인 대기·게시 기록) + 대화방 |
 | `config.js` | Supabase URL과 publishable 키 (공개되어도 되는 값) |
-| `schema.sql` | Supabase에 넣는 스키마 — 표 `dev_items` / `releases`, RPC 6개, 기존 36건 |
+| `schema.sql` | Supabase에 넣는 스키마 — `dev_items` / `releases` / `dev_messages`, RPC 9개, 기존 36건 |
 
 ## 보안
-- `dev_items` · `releases` 는 anon 키로 **직접 읽고 쓸 수 없다** (권한 회수 + RLS, 정책 0건).
-- 접근은 비밀번호를 검증하는 RPC 만: `dev_board_get / dev_board_upsert / dev_board_bulk / dev_board_delete / dev_board_release / dev_board_set_pass`
+- `dev_items` · `releases` · `dev_messages` 는 anon 키로 **직접 읽고 쓸 수 없다** (권한 회수 + RLS, 정책 0건).
+- 접근은 비밀번호를 검증하는 RPC 만: `dev_board_get / dev_board_upsert / dev_board_bulk / dev_board_delete / dev_board_release / dev_board_set_pass` + `dev_chat_list / dev_chat_send / dev_chat_ack`
 - 비밀번호는 Supabase `dev_board_config.pass_hash` 에 **bcrypt 해시**로만 있다. 이 저장소에는 없다.
 - 비밀번호를 15분에 8번 틀리면 그 IP는 15분 잠긴다.
 
