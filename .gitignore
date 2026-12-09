@@ -1,3 +1,11 @@
 .pat
 .dbpass
+.boardpass
 pgdata/
+# 로컬 전용(비밀번호 포함) — 절대 올리지 않음
+dev_board.sql
+dabaek_watch.py
+피둥이_*연동*.txt
+guide_template*.txt
+chat_test*.py
+*.payload.json
