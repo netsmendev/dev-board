@@ -868,6 +868,17 @@
         var maxId = j.max_id || 0;
         for (var n = 0; n < got.length; n++) if (got[n].id > maxId) maxId = got[n].id;
         if (maxId > S.chatMax) S.chatMax = maxId;
+
+        // 다백이 아직 안 읽은 id 목록으로 '다백 읽음/대기중' 배지를 맞춘다
+        var uids = j.unread_ids || [];
+        if (S.chat.length) {
+          var unread = {};
+          for (var u = 0; u < uids.length; u++) unread[uids[u]] = 1;
+          for (var c = 0; c < S.chat.length; c++) {
+            if (S.chat[c].sender !== 'dabaek') S.chat[c].read_by_dabaek = !unread[S.chat[c].id];
+          }
+        }
+
         renderChat();
         updateChatBadge();
         chatStampEl.textContent = '동기화 ' + fmt(j.server_time || new Date().toISOString());

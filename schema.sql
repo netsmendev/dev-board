@@ -540,6 +540,7 @@ declare
   msgs jsonb;
   v_max bigint;
   v_unread int;
+  uids jsonb;
 begin
   err := public.dev_board_auth(p_pass);
   if err is not null then
@@ -565,11 +566,18 @@ begin
     from public.dev_messages
    where not read_by_dabaek and sender <> 'dabaek';
 
+  -- 다백이 아직 안 읽은 메시지 id 목록(화면의 '다백 읽음/대기중' 배지를 맞추는 데 씀)
+  select coalesce(jsonb_agg(u.id order by u.id), '[]'::jsonb) into uids
+    from (select id from public.dev_messages
+           where not read_by_dabaek and sender <> 'dabaek'
+           order by id desc limit 1000) u;
+
   return jsonb_build_object(
     'ok', true,
     'messages', msgs,
     'max_id', v_max,
     'unread_for_dabaek', v_unread,
+    'unread_ids', uids,
     'server_time', now());
 end;
 $$;
