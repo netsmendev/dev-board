@@ -210,11 +210,12 @@
   .s-done{color:var(--done);background:var(--done-bg);}
   .status select{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;}
 
-  .prog{display:grid;grid-template-columns:1fr auto;gap:2px 8px;align-items:center;}
-  .prog .track{grid-column:1;height:6px;border-radius:999px;background:var(--bg-soft);overflow:hidden;}
-  .prog .fill{height:100%;border-radius:999px;background:var(--pa,var(--accent));transition:width .25s ease;}
-  .prog .pct{grid-column:2;font-size:10.5px;color:var(--text-dim);font-variant-numeric:tabular-nums;}
-  .prog input[type=range]{grid-column:1 / -1;width:100%;height:14px;margin:2px 0 0;accent-color:var(--pa,var(--accent));}
+  /* 경과 시간 (읽기 전용) */
+  .elapsed{display:flex;gap:5px;flex-wrap:wrap;font-size:10.5px;color:var(--text-dim);
+    font-variant-numeric:tabular-nums;letter-spacing:-.01em;}
+  .elapsed .el{display:inline-flex;align-items:center;gap:3px;line-height:1.2;
+    border:1px solid var(--line-soft);background:var(--card-2);border-radius:999px;padding:2px 7px;}
+  .elapsed .el.stale{color:var(--warn);border-color:var(--warn-line);background:var(--warn-bg);font-weight:600;}
 
   .ver{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:var(--text-dim);
     display:flex;gap:8px;flex-wrap:wrap;}
@@ -638,6 +639,44 @@
   // 현황판에 남는 건: 아직 안 끝난 것 + 시헌 님 확인이 필요한 것
   function isActive(t) { return !isPassed(t) || !!t.needs_owner; }
 
+  /* ── 경과 시간 (읽기 전용) ── */
+  function startText(iso) {
+    // 시작(created_at) 이후 — 1시간 미만은 '방금 시작'
+    var t = iso ? Date.parse(iso) : NaN;
+    if (isNaN(t)) return '';
+    var min = Math.floor(Math.max(0, Date.now() - t) / 60000);
+    if (min < 60) return '방금 시작';
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return '시작 ' + hr + '시간째';
+    return '시작 ' + (Math.floor(hr / 24) + 1) + '일째';
+  }
+  function editText(iso) {
+    // 마지막 수정(updated_at) 이후
+    var t = iso ? Date.parse(iso) : NaN;
+    if (isNaN(t)) return '';
+    var min = Math.floor(Math.max(0, Date.now() - t) / 60000);
+    if (min < 1) return '방금 수정';
+    if (min < 60) return '수정 ' + min + '분 전';
+    var hr = Math.floor(min / 60);
+    if (hr < 24) return '수정 ' + hr + '시간 전';
+    var day = Math.floor(hr / 24);
+    if (day < 30) return '수정 ' + day + '일 전';
+    return fmt(iso, false) + ' 수정';
+  }
+  function elapsedHTML(t) {
+    var out = [];
+    var s = startText(t.created_at);
+    if (s) out.push('<span class="el">' + esc(s) + '</span>');
+    var e = editText(t.updated_at);
+    if (e) {
+      var u = t.updated_at ? Date.parse(t.updated_at) : NaN;
+      var stale = !isNaN(u) && (Date.now() - u) >= 3 * 86400000;
+      out.push('<span class="el' + (stale ? ' stale' : '') + '"' + (stale ? ' title="3일 넘게 손대지 않은 항목이에요"' : '') + '>'
+        + esc(e) + (stale ? ' ⚠' : '') + '</span>');
+    }
+    return out.length ? '<div class="elapsed">' + out.join('') + '</div>' : '';
+  }
+
   /* ── 서버 ── */
   function rpc(name, body) {
     return fetch(window.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/rpc/' + name, {
@@ -996,11 +1035,7 @@
       +     '<select data-act="status" data-id="' + esc(t.id) + '" aria-label="상태">' + opts + '</select></span>'
       + '</div>'
       + '<h3>' + esc(t.title || '(제목 없음)') + '</h3>'
-      + '<div class="prog">'
-      +   '<span class="track"><span class="fill" style="width:' + (t.progress || 0) + '%"></span></span>'
-      +   '<span class="pct">' + (t.progress || 0) + '%</span>'
-      +   '<input type="range" min="0" max="100" step="5" value="' + (t.progress || 0) + '" data-act="progress" data-id="' + esc(t.id) + '" aria-label="진행률" />'
-      + '</div>'
+      + elapsedHTML(t)
       + (t.version || t.commit
           ? '<div class="ver">' + (t.version ? esc(t.version) : '') + (t.commit ? ' · ' + esc(t.commit) : '') + '</div>' : '')
       + (t.needs_owner
@@ -1285,7 +1320,6 @@
   });
 
   var noteTimers = {};
-  var progTimers = {};
 
   document.addEventListener('input', function (e) {
     var el = e.target;
@@ -1305,19 +1339,6 @@
           setTimeout(function () { syncNote.textContent = ''; }, 1500);
         }).catch(function (err) { toast('메모 저장 실패 — ' + err.message, true); });
       }, 600);
-    } else if (act === 'progress') {
-      var card = el.closest('.card');
-      var pctEl = card ? card.querySelector('.pct') : null;
-      var fillEl = card ? card.querySelector('.fill') : null;
-      if (pctEl) pctEl.textContent = el.value + '%';
-      if (fillEl) fillEl.style.width = el.value + '%';
-      if (progTimers[id]) clearTimeout(progTimers[id]);
-      progTimers[id] = setTimeout(function () {
-        delete progTimers[id];
-        saveItem({ id: id, progress: parseInt(el.value, 10) }).catch(function (err) {
-          toast('진행률 저장 실패 — ' + err.message, true);
-        });
-      }, 400);
     }
   });
 
@@ -1360,7 +1381,7 @@
     if (!btn) return;
     var act = btn.getAttribute('data-act');
     if (act === 'toggleDecide') { S.decideAll = !S.decideAll; renderDecide(); return; }
-    if (act === 'status' || act === 'progress' || act === 'note') return;
+    if (act === 'status' || act === 'note') return;
 
     var id = btn.getAttribute('data-id');
     if (!id) return;
@@ -1538,7 +1559,7 @@
     if (tick % 12 === 0) {
       var a = document.activeElement;
       if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) return;
-      if (Object.keys(noteTimers).length || Object.keys(progTimers).length) return;
+      if (Object.keys(noteTimers).length) return;
       loadBoard(S.pass).catch(function () {});
       loadStats().catch(function () {});
     }
