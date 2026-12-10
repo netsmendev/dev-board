@@ -26,6 +26,7 @@ create table if not exists public.dev_items (
   owner_question text        not null default '',           -- 확인이 필요하면 질문 한 줄
   note           text        not null default '',           -- (피둥이 추가) 사람이 읽는 메모. 다백은 안 써도 됨
   updated_at     timestamptz not null default now(),
+  created_at     timestamptz not null default now(),         -- (v3) 시작 시각 — 카드의 '시작 N일째' 칩. upsert 는 건드리지 않음
   constraint dev_items_progress_chk check (progress >= 0 and progress <= 100),
   constraint dev_items_status_chk check (status in
     ('기획','승인대기','진행중','검사','테스트게시','라이브게시','보류','완료')),
@@ -175,7 +176,7 @@ begin
            'status', d.status, 'progress', d.progress, 'version', d.version,
            'commit', d."commit", 'needs_owner', d.needs_owner,
            'owner_question', d.owner_question, 'note', d.note,
-           'updated_at', d.updated_at)
+           'updated_at', d.updated_at, 'created_at', d.created_at)
            order by d.updated_at desc, d.id), '[]'::jsonb)
     into items
     from public.dev_items d;
@@ -262,7 +263,8 @@ begin
     'id', rec.id, 'project', rec.project, 'feature', rec.feature, 'title', rec.title,
     'status', rec.status, 'progress', rec.progress, 'version', rec.version,
     'commit', rec."commit", 'needs_owner', rec.needs_owner,
-    'owner_question', rec.owner_question, 'note', rec.note, 'updated_at', rec.updated_at));
+    'owner_question', rec.owner_question, 'note', rec.note,
+    'updated_at', rec.updated_at, 'created_at', rec.created_at));
 end;
 $$;
 
